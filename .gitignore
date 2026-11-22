@@ -1,0 +1,16 @@
+# Dados internos da empresa
+dados_originais/
+dados_tratados/
+
+# Ambiente virtual Python
+.venv/
+venv/
+
+# Arquivos temporários
+__pycache__/
+*.pyc
+~$*
+
+# Credenciais e configurações locais
+.env
+.env.*
