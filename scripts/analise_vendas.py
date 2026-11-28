@@ -1,6 +1,7 @@
 
 from pathlib import Path
 import pandas as pd
+import unicodedata
 
 
 # 1. LOCALIZAÇÃO DOS ARQUIVOS
@@ -288,3 +289,206 @@ print(f"Registros exportados: {len(dados)}")
 print(f"Colunas exportadas: {len(dados.columns)}")
 
 print("\nBase preparada para o Power BI!")
+
+# 10. SIMULAÇÃO DE CENÁRIOS ESTRATÉGICOS
+
+vendas_validas = dados[
+    (dados["Tipo de Movimentação"] == "Nota Fiscal 65") &
+    (dados["Status"] == 2)
+].copy()
+
+vendas_validas["Mes"] = (
+    vendas_validas["Data e Hora"]
+    .dt.to_period("M")
+    .dt.to_timestamp()
+)
+
+
+# --- ESTRATÉGIA A: CROSS-SELLING ---
+
+resumo_cupons = (
+    vendas_validas.groupby("ID da Movimentação", as_index=False)
+    .agg(
+        Total_Itens=("Itens Registrados", "sum"),
+        Total_Qtd=("Quantidade Vendida", "sum"),
+        Qtd_Categorias=("Categoria", "nunique")
+    )
+)
+
+ids_item_unico = set(
+    resumo_cupons.loc[
+        (resumo_cupons["Total_Itens"] == 1) &
+        (resumo_cupons["Total_Qtd"] == 1) &
+        (resumo_cupons["Qtd_Categorias"] == 1),
+        "ID da Movimentação"
+    ]
+)
+
+cupons_alvo = vendas_validas[
+    vendas_validas["ID da Movimentação"].isin(ids_item_unico)
+][["Mes", "ID da Movimentação"]].drop_duplicates()
+
+taxa_conversao = 0.15
+valor_item_cross_sell = 2.00
+
+simulacao_cs = (
+    cupons_alvo.groupby("Mes")["ID da Movimentação"]
+    .count()
+    .rename("Cupons_Item_Unico")
+    .reset_index()
+)
+
+faturamento_real_mes = (
+    vendas_validas.groupby("Mes")["Valor Total"]
+    .sum()
+    .rename("Faturamento_Real")
+    .reset_index()
+)
+
+df_cross_sell = faturamento_real_mes.merge(
+    simulacao_cs,
+    on="Mes",
+    how="left"
+)
+
+df_cross_sell["Cupons_Item_Unico"] = (
+    df_cross_sell["Cupons_Item_Unico"]
+    .fillna(0)
+    .astype(int)
+)
+
+df_cross_sell["Valor_Item_Ofertado"] = valor_item_cross_sell
+df_cross_sell["Taxa_Conversao"] = taxa_conversao
+
+df_cross_sell["Cupons_Convertidos"] = (
+    df_cross_sell["Cupons_Item_Unico"] * taxa_conversao
+).round().astype(int)
+
+df_cross_sell["Ganho_Incremental_CrossSell"] = (
+    df_cross_sell["Cupons_Convertidos"] *
+    valor_item_cross_sell
+).round(2)
+
+# --- ESTRATÉGIA B: RENEGOCIAÇÃO DE TAXAS (MDR) ---
+
+def classificar_pagamento(pag):
+
+    if pd.isna(pag):
+        return "Outros"
+
+    pag = str(pag).strip().upper()
+    pag = unicodedata.normalize("NFKD", pag)
+    pag = "".join(
+        caractere for caractere in pag
+        if not unicodedata.combining(caractere)
+    )
+
+    if "|" in pag:
+        return "Pagamento Misto"
+
+    if "CREDITO" in pag:
+        return "Cartão de Crédito"
+
+    if "DEBITO" in pag:
+        return "Cartão de Débito"
+
+    if "VOUCHER" in pag:
+        return "Voucher (VA/VR)"
+
+    if "PIX" in pag:
+        return "Pix"
+
+    if "DINHEIRO" in pag:
+        return "Dinheiro"
+
+    return "Outros"
+
+
+vendas_validas["Modalidade_Pagamento"] = (
+    vendas_validas["Forma de Pagamento"]
+    .apply(classificar_pagamento)
+)
+
+taxas_referencia = {
+    "Cartão de Crédito": (0.0320, 0.0250),
+    "Voucher (VA/VR)":   (0.0650, 0.0550),
+    "Cartão de Débito":  (0.0150, 0.0120),
+    "Pix":               (0.0000, 0.0000),
+    "Dinheiro":          (0.0000, 0.0000),
+    "Pagamento Misto":   (float("nan"), float("nan")),
+    "Outros":            (float("nan"), float("nan"))
+}
+
+df_taxas = (
+    vendas_validas.groupby(
+        ["Mes", "Modalidade_Pagamento"],
+        as_index=False
+    )
+    .agg(
+        Registros=("Valor Total", "count"),
+        Volume_Transacionado=("Valor Total", "sum")
+    )
+    .sort_values(
+        ["Mes", "Volume_Transacionado"],
+        ascending=[True, False]
+    )
+)
+
+df_taxas["Taxa_Atual"] = (
+    df_taxas["Modalidade_Pagamento"]
+    .map(lambda x: taxas_referencia[x][0])
+)
+
+df_taxas["Taxa_Renegociada"] = (
+    df_taxas["Modalidade_Pagamento"]
+    .map(lambda x: taxas_referencia[x][1])
+)
+
+df_taxas["Custo_Taxa_Atual"] = (
+    df_taxas["Volume_Transacionado"] *
+    df_taxas["Taxa_Atual"]
+).round(2)
+
+df_taxas["Custo_Taxa_Renegociada"] = (
+    df_taxas["Volume_Transacionado"] *
+    df_taxas["Taxa_Renegociada"]
+).round(2)
+
+df_taxas["Economia_Estimada_Taxas"] = (
+    df_taxas["Custo_Taxa_Atual"] -
+    df_taxas["Custo_Taxa_Renegociada"]
+).round(2)
+
+
+# --- EXPORTAÇÃO DAS SIMULAÇÕES ---
+
+arquivo_simulacao = saida / "simulacao_cenarios_2026.xlsx"
+
+with pd.ExcelWriter(arquivo_simulacao, engine="openpyxl") as writer:
+
+    df_cross_sell.to_excel(
+        writer,
+        sheet_name="Cross_Sell_Mensal",
+        index=False
+    )
+
+    df_taxas.to_excel(
+        writer,
+        sheet_name="Taxas_Pagamento",
+        index=False
+    )
+
+print(f"\nArquivo de simulação gerado: {arquivo_simulacao}")
+
+print(
+    df_cross_sell[
+        [
+            "Mes",
+            "Cupons_Item_Unico",
+            "Cupons_Convertidos",
+            "Ganho_Incremental_CrossSell"
+        ]
+    ].to_string(index=False)
+)
+
+
