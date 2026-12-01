@@ -68,8 +68,10 @@ for arquivo in arquivos:
 
     df = df[colunas_necessarias].copy()
 
+    df["ano_origem"] = int(arquivo.parent.parent.name)
     df["categoria_origem"] = arquivo.parent.name
     df["arquivo_origem"] = arquivo.name
+    
 
     bases.append(df)
 
@@ -98,13 +100,8 @@ if datas_invalidas:
         f"Encontradas {datas_invalidas} datas inválidas."
     )
 
-inicio = pd.Timestamp("2026-01-01")
-fim = pd.Timestamp("2026-11-01")
-
-fora_periodo = ~dados["rel_dhEmi"].between(
-    inicio,
-    fim,
-    inclusive="left"
+fora_periodo = (
+    dados["rel_dhEmi"].dt.year != dados["ano_origem"]
 )
 
 if fora_periodo.any():
@@ -257,6 +254,7 @@ print(f"R$ {total_geral:,.2f}")
 # 8. RENOMEAÇÃO DAS COLUNAS
 
 dados = dados.rename(columns={
+    "ano_origem": "Ano",
     "categoria_origem": "Categoria",
     "arquivo_origem": "Arquivo de Origem",
     "rel_dhEmi": "Data e Hora",
@@ -274,7 +272,7 @@ dados = dados.rename(columns={
 # 9. EXPORTAÇÃO PARA O POWER BI
 
 arquivo_saida = (
-    saida / "vendas_consolidadas_2026.xlsx"
+    saida / "vendas_consolidadas.xlsx"
 )
 
 dados.to_excel(
@@ -409,6 +407,8 @@ vendas_validas["Modalidade_Pagamento"] = (
     .apply(classificar_pagamento)
 )
 
+# Taxas hipotéticas utilizadas para simulação de cenários.
+# Não representam taxas contratuais reais da empresa.
 taxas_referencia = {
     "Cartão de Crédito": (0.0320, 0.0250),
     "Voucher (VA/VR)":   (0.0650, 0.0550),
@@ -462,7 +462,7 @@ df_taxas["Economia_Estimada_Taxas"] = (
 
 # --- EXPORTAÇÃO DAS SIMULAÇÕES ---
 
-arquivo_simulacao = saida / "simulacao_cenarios_2026.xlsx"
+arquivo_simulacao = saida / "simulacao_cenarios.xlsx"
 
 with pd.ExcelWriter(arquivo_simulacao, engine="openpyxl") as writer:
 
